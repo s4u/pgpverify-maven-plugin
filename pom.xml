@@ -81,6 +81,8 @@
     </distributionManagement>
 
     <properties>
+        <!-- default for @{argLine} in maven-invoker-plugin, can be extended by jacoco agent or JDK workarounds -->
+        <argLine></argLine>
         <bouncycastle.version>1.87</bouncycastle.version>
         <!-- jackson-annotations has its own release line, without patch releases -->
         <jackson-annotations.version>2.23</jackson-annotations.version>
@@ -554,7 +556,7 @@
                             </pomIncludes>
                             <settingsFile>src/it/settings.xml</settingsFile>
                             <showErrors>true</showErrors>
-                            <mavenOpts>${argLine}</mavenOpts>
+                            <mavenOpts>@{argLine}</mavenOpts>
                             <parallelThreads>2C</parallelThreads>
                         </configuration>
                     </execution>
