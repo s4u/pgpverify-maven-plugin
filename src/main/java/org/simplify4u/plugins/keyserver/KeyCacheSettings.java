@@ -35,5 +35,7 @@ public class KeyCacheSettings {
 
     int notFoundRefreshHours;
 
+    int refreshDays;
+
     boolean offLine;
 }

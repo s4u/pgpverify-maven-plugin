@@ -20,8 +20,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.attribute.FileTime;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -36,6 +41,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -44,7 +50,9 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import com.google.common.io.ByteStreams;
 import com.google.common.io.MoreFiles;
+import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPPublicKeyRing;
+import org.bouncycastle.openpgp.PGPUtil;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -60,6 +68,7 @@ import org.simplify4u.plugins.keyserver.PGPKeysCache.KeyServerListOne;
 import org.simplify4u.plugins.pgp.KeyId;
 import org.simplify4u.plugins.pgp.KeyId.KeyIdLong;
 import org.simplify4u.plugins.pgp.PublicKeyRingPack;
+import org.simplify4u.plugins.pgp.PublicKeyUtils;
 import org.slf4j.Logger;
 import org.junit.jupiter.api.Test;
 
@@ -85,7 +94,7 @@ class PGPKeysCacheTest {
 
     private List<PGPKeysServerClient> prepareKeyServerClient() throws IOException {
 
-        doAnswer(i -> new URI(String.format("https://key.get.example.com/?keyId=%s", (KeyId) i.getArgument(0))))
+        lenient().doAnswer(i -> new URI(String.format("https://key.get.example.com/?keyId=%s", (KeyId) i.getArgument(0))))
                 .when(keysServerClient).getUriForGetKey(any(KeyId.class));
 
         doAnswer(i -> {
@@ -152,6 +161,7 @@ class PGPKeysCacheTest {
 
         KeyCacheSettings cacheSettings = KeyCacheSettings.builder()
                 .cachePath(cachePath.toFile())
+                .refreshDays(30)
                 .build();
 
         pgpKeysCache.init(cacheSettings, keysServerClients);
@@ -616,5 +626,207 @@ class PGPKeysCacheTest {
 
         verify(client2).copyKeyToOutputStream(KEY_ID_1, null, null);
         verifyNoMoreInteractions(client2);
+    }
+
+    private static final KeyId CACHED_KEY_ID = KeyId.from(0xEFE8086F9E93774EL);
+
+    private Path cachedKeyFile() {
+        return cachePath.resolve(CACHED_KEY_ID.getHashPath());
+    }
+
+    private Path putKeyToCache() throws IOException {
+        Path keyFile = cachedKeyFile();
+        Files.createDirectories(keyFile.getParent());
+        try (InputStream inputStream = getClass().getResourceAsStream("/EFE8086F9E93774E.asc")) {
+            Files.copy(inputStream, keyFile);
+        }
+        return keyFile;
+    }
+
+    private static boolean hasPublicKeysInFile(Path keyFile) throws IOException, PGPException {
+        try (InputStream inputStream = Files.newInputStream(keyFile)) {
+            return PublicKeyUtils.loadPublicKeyRing(inputStream, CACHED_KEY_ID).hasPublicKeys();
+        }
+    }
+
+    private Path putOldKeyToCache() throws IOException {
+        Path keyFile = putKeyToCache();
+        Files.setLastModifiedTime(keyFile, FileTime.from(Instant.now().minus(Duration.ofDays(31))));
+        return keyFile;
+    }
+
+    private void initCache(List<PGPKeysServerClient> keysServerClients, boolean offLine) throws IOException {
+        KeyCacheSettings cacheSettings = KeyCacheSettings.builder()
+                .cachePath(cachePath.toFile())
+                .refreshDays(30)
+                .offLine(offLine)
+                .build();
+
+        pgpKeysCache.init(cacheSettings, keysServerClients);
+    }
+
+    @Test
+    void receivedKeyShouldHaveCheckTime() throws IOException {
+
+        initCache(prepareKeyServerClient(), false);
+        Instant before = Instant.now().minusSeconds(1);
+
+        assertThat(pgpKeysCache.getKeyRing(CACHED_KEY_ID).hasPublicKeys()).isTrue();
+
+        assertThat(PGPKeysCache.readCheckTime(cachedKeyFile()))
+                .hasValueSatisfying(checkTime -> assertThat(checkTime).isAfter(before));
+    }
+
+    @Test
+    void keyWithoutCheckTimeAndOldFileShouldBeRefreshed() throws IOException {
+
+        List<PGPKeysServerClient> keysServerClients = prepareKeyServerClient();
+        initCache(keysServerClients, false);
+        Path keyFile = putOldKeyToCache();
+
+        assertThat(pgpKeysCache.getKeyRing(CACHED_KEY_ID).hasPublicKeys()).isTrue();
+
+        verify(keysServerClients.get(0)).copyKeyToOutputStream(any(KeyIdLong.class), any(OutputStream.class),
+                any(PGPKeysServerClient.OnRetryConsumer.class));
+        assertThat(PGPKeysCache.readCheckTime(keyFile)).isPresent();
+    }
+
+    @Test
+    void keyWithoutCheckTimeAndRecentFileShouldNotBeRefreshed() throws IOException {
+
+        initCache(Collections.singletonList(keysServerClient), false);
+        Path keyFile = putKeyToCache();
+        Files.setLastModifiedTime(keyFile, FileTime.from(Instant.now().minus(Duration.ofDays(29))));
+
+        assertThat(pgpKeysCache.getKeyRing(CACHED_KEY_ID).hasPublicKeys()).isTrue();
+
+        verifyNoInteractions(keysServerClient);
+        assertThat(PGPKeysCache.readCheckTime(keyFile)).isEmpty();
+    }
+
+    @Test
+    void keyWithOldCheckTimeShouldBeRefreshed() throws IOException {
+
+        List<PGPKeysServerClient> keysServerClients = prepareKeyServerClient();
+        initCache(keysServerClients, false);
+        Path keyFile = putKeyToCache();
+        PGPKeysCache.writeCheckTime(keyFile, Instant.now().minus(Duration.ofDays(31)));
+
+        assertThat(pgpKeysCache.getKeyRing(CACHED_KEY_ID).hasPublicKeys()).isTrue();
+
+        verify(keysServerClients.get(0)).copyKeyToOutputStream(any(KeyIdLong.class), any(OutputStream.class),
+                any(PGPKeysServerClient.OnRetryConsumer.class));
+        assertThat(PGPKeysCache.readCheckTime(keyFile))
+                .hasValueSatisfying(checkTime -> assertThat(checkTime).isAfter(Instant.now().minusSeconds(60)));
+    }
+
+    @Test
+    void keyWithRecentCheckTimeShouldNotBeRefreshed() throws IOException {
+
+        initCache(Collections.singletonList(keysServerClient), false);
+        Path keyFile = putKeyToCache();
+        PGPKeysCache.writeCheckTime(keyFile, Instant.now().minus(Duration.ofDays(29)));
+
+        assertThat(pgpKeysCache.getKeyRing(CACHED_KEY_ID).hasPublicKeys()).isTrue();
+
+        verifyNoInteractions(keysServerClient);
+    }
+
+    @Test
+    void keyWithoutCheckTimeShouldNotBeRefreshedInOfflineMode() throws IOException {
+
+        initCache(Collections.singletonList(keysServerClient), true);
+        putOldKeyToCache();
+
+        assertThat(pgpKeysCache.getKeyRing(CACHED_KEY_ID).hasPublicKeys()).isTrue();
+
+        verifyNoInteractions(keysServerClient);
+    }
+
+    static Object[][] refreshFailures() {
+        return new Object[][]{
+                {new IOException("server error")},
+                {new PGPKeyNotFound()}
+        };
+    }
+
+    @ParameterizedTest
+    @MethodSource("refreshFailures")
+    void keyFromCacheShouldBeUsedWhenRefreshFails(IOException exception) throws IOException {
+
+        doThrow(exception).when(keysServerClient).copyKeyToOutputStream(any(KeyId.class), any(OutputStream.class),
+                any(PGPKeysServerClient.OnRetryConsumer.class));
+
+        initCache(Collections.singletonList(keysServerClient), false);
+        Path keyFile = putOldKeyToCache();
+
+        assertThat(pgpKeysCache.getKeyRing(CACHED_KEY_ID).hasPublicKeys()).isTrue();
+
+        assertThat(keyFile).exists();
+        assertThat(Paths.get(keyFile + ".404")).doesNotExist();
+        assertThat(PGPKeysCache.readCheckTime(keyFile))
+                .hasValueSatisfying(checkTime -> assertThat(checkTime).isAfter(Instant.now().minusSeconds(60)));
+
+        // next try after refresh period
+        clearInvocations(keysServerClient);
+        assertThat(pgpKeysCache.getKeyRing(CACHED_KEY_ID).hasPublicKeys()).isTrue();
+        verifyNoInteractions(keysServerClient);
+    }
+
+    @Test
+    void brokenKeyFromServerShouldNotOverwriteKeyInCache() throws IOException, PGPException {
+
+        doAnswer(i -> {
+            ((OutputStream) i.getArgument(1)).write("broken key".getBytes(StandardCharsets.US_ASCII));
+            return null;
+        }).when(keysServerClient).copyKeyToOutputStream(any(KeyId.class), any(OutputStream.class),
+                any(PGPKeysServerClient.OnRetryConsumer.class));
+
+        initCache(Collections.singletonList(keysServerClient), false);
+        Path keyFile = putOldKeyToCache();
+
+        assertThat(pgpKeysCache.getKeyRing(CACHED_KEY_ID).hasPublicKeys()).isTrue();
+
+        assertThat(hasPublicKeysInFile(keyFile)).isTrue();
+    }
+
+    @Test
+    void checkTimeShouldBeReplacedInArmorHeaders() throws IOException, PGPException {
+
+        Path keyFile = putKeyToCache();
+        Instant checkTime1 = Instant.parse("2020-01-01T00:00:00Z");
+        Instant checkTime2 = Instant.parse("2021-01-01T00:00:00Z");
+
+        PGPKeysCache.writeCheckTime(keyFile, checkTime1);
+        PGPKeysCache.writeCheckTime(keyFile, checkTime2);
+
+        List<String> lines = Files.readAllLines(keyFile, StandardCharsets.US_ASCII);
+        assertThat(lines.get(0)).isEqualTo("-----BEGIN PGP PUBLIC KEY BLOCK-----");
+        assertThat(lines).filteredOn(l -> l.startsWith(PGPKeysCache.CHECK_TIME_COMMENT))
+                .containsExactly(PGPKeysCache.CHECK_TIME_COMMENT + checkTime2);
+        // original headers are preserved
+        assertThat(lines).contains("Version: SKS 1.1.6", "Comment: Hostname: pgpkeys.co.uk");
+
+        assertThat(PGPKeysCache.readCheckTime(keyFile)).hasValue(checkTime2);
+        assertThat(hasPublicKeysInFile(keyFile)).isTrue();
+    }
+
+    @Test
+    void binaryKeyShouldBeArmoredWithCheckTime() throws IOException, PGPException {
+
+        Path keyFile = cachedKeyFile();
+        Files.createDirectories(keyFile.getParent());
+        try (InputStream inputStream = PGPUtil.getDecoderStream(
+                getClass().getResourceAsStream("/EFE8086F9E93774E.asc"))) {
+            Files.copy(inputStream, keyFile);
+        }
+
+        assertThat(PGPKeysCache.readCheckTime(keyFile)).isEmpty();
+
+        Instant checkTime = Instant.parse("2020-01-01T00:00:00Z");
+        PGPKeysCache.writeCheckTime(keyFile, checkTime);
+
+        assertThat(PGPKeysCache.readCheckTime(keyFile)).hasValue(checkTime);
+        assertThat(hasPublicKeysInFile(keyFile)).isTrue();
     }
 }
