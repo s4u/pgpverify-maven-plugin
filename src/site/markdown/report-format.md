@@ -27,6 +27,7 @@ Example:
       "algorithm": 1,
       "bits": 2048,
       "date": "2020-06-05T11:22:33.444+00:00",
+      "expirationDate": "2025-06-05T11:22:33.444+00:00",
       "revoked": false
     },
     "keyShowUrl": "https://example.com/key",
@@ -117,6 +118,8 @@ Key
 | algorithm   | key algorithm - https://datatracker.ietf.org/doc/html/rfc4880#section-9.1 | 
 | bits        | key length                                                                |
 | date        | key creation date                                                         |
+| expirationDate | key expiration date - present only if key expires                      |
+| expirationDate | key expiration date - only if key has expiration date                     |
 | revoked     | key revocation status                                                     |
 
 Signature

@@ -139,6 +139,10 @@ class KeyItems {
         return keys.stream().anyMatch(KeyItem::isBrokenSignature);
     }
 
+    public boolean isExpiredKey() {
+        return keys.stream().anyMatch(KeyItem::isExpiredKey);
+    }
+
     /**
      * Only this values are available.
      *

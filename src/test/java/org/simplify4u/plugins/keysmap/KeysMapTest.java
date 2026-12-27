@@ -219,6 +219,20 @@ class KeysMapTest {
     }
 
     @Test
+    void specialValueExpiredKey() throws Exception {
+        doAnswer(invocation -> getClass().getResourceAsStream(invocation.getArgument(0)))
+                .when(resourceManager).getResourceAsInputStream(anyString());
+
+        keysMap.load(aKeysMapLocationConfig("/keysMap-expiredKey.list"));
+
+        verify(resourceManager).getResourceAsInputStream(anyString());
+
+        assertThat(keysMap.isExpiredKey(testArtifact().groupId("expired").artifactId("test").build())).isTrue();
+        assertThat(keysMap.isExpiredKey(testArtifact().groupId("notExpired").artifactId("test").build())).isFalse();
+        assertThat(keysMap.isExpiredKey(testArtifact().groupId("other").artifactId("test").build())).isFalse();
+    }
+
+    @Test
     void shortKeyShouldThrownException() throws Exception {
         doAnswer(invocation -> getClass().getResourceAsStream(invocation.getArgument(0)))
                 .when(resourceManager).getResourceAsInputStream(anyString());

@@ -28,6 +28,7 @@ enum KeyItemSpecialValue {
     ANY0("*", new KeyItemAnyKey()),
     ANY(KeyItemAnyKey.DESC, new KeyItemAnyKey()),
     BAD_SIG(KeyItemBrokenSig.DESC, new KeyItemBrokenSig()),
+    EXPIRED_KEY(KeyItemExpiredKey.DESC, new KeyItemExpiredKey()),
     NO_KEY(KeyItemNoKey.DESC, new KeyItemNoKey()),
     NO_SIG(KeyItemNoSig.DESC, new KeyItemNoSig());
 

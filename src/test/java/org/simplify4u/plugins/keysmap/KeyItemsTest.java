@@ -43,6 +43,7 @@ class KeyItemsTest {
                 {"noSig, 0x123456789abcdef0", "0x123456789abcdef0", true},
                 {"noKey, 0x123456789abcdef0", "0x123456789abcdef0", true},
                 {"badSig, 0x123456789abcdef0", "0x123456789abcdef0", true},
+                {"expiredKey, 0x123456789abcdef0", "0x123456789abcdef0", true},
                 {"0x123456789abcdef0,0x0fedcba987654321", "0x123456789abcdef0", true},
                 {"0x123456789abcdef0, 0x0fedcba987654321", "0x123456789abcdef0", true},
                 {"0x123456789abcdef0", "0x231456789abcdef0", false},
@@ -86,7 +87,7 @@ class KeyItemsTest {
         // then
         assertThatThrownBy(() -> keyItems.addKeys("xxxx", keysMapContext))
                 .isExactlyInstanceOf(IllegalArgumentException.class)
-                .hasMessage("Invalid keyID xxxx must start with 0x or !0x or be any of *,any,badSig,noKey,noSig "
+                .hasMessage("Invalid keyID xxxx must start with 0x or !0x or be any of *,any,badSig,expiredKey,noKey,noSig "
                         + "in: keysMap: test.map lineNumber: 1");
     }
 
@@ -103,6 +104,21 @@ class KeyItemsTest {
 
         KeyItems keyItems = new KeyItems().addKeys("0x123456789abcdef0", null);
         assertThat(keyItems.isNoSignature()).isFalse();
+    }
+
+    @Test
+    void testIsExpiredKey() {
+
+        KeyItems keyItems = new KeyItems().addKeys("0x123456789abcdef0, expiredKey", null);
+        assertThat(keyItems.isExpiredKey()).isTrue();
+        assertThat(keyItems.isKeyMatch(aKeyInfo("0x123456789abcdef0"))).isTrue();
+    }
+
+    @Test
+    void testIsExpiredKeyIncorrect() {
+
+        KeyItems keyItems = new KeyItems().addKeys("0x123456789abcdef0", null);
+        assertThat(keyItems.isExpiredKey()).isFalse();
     }
 
     @Test

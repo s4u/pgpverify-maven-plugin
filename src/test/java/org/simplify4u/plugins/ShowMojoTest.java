@@ -17,6 +17,7 @@ package org.simplify4u.plugins;
 
 import java.io.IOException;
 import java.util.Collections;
+import java.util.Date;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -43,6 +44,8 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.simplify4u.plugins.keyserver.PGPKeysCache;
+import org.simplify4u.plugins.pgp.KeyFingerprint;
+import org.simplify4u.plugins.pgp.KeyInfo;
 import org.simplify4u.plugins.pgp.SignatureCheckResult;
 import org.simplify4u.plugins.pgp.SignatureStatus;
 import org.simplify4u.plugins.pgp.SignatureUtils;
@@ -128,6 +131,40 @@ public class ShowMojoTest {
         verify(pgpKeysCache).init(any(), any());
 
         verifyNoMoreInteractions(artifactResolver, pgpKeysCache, signatureUtils, repositorySystem);
+    }
+
+    @Test
+    void shouldProcessArtifactWithKeyExpirationDate() throws MojoFailureException, MojoExecutionException {
+
+        Artifact artifact = TestArtifactBuilder.testArtifact().build();
+        Artifact artifactAsc = TestArtifactBuilder.testArtifact().packaging("jar.asc").build();
+
+        //given
+        mojo.setArtifact("groupId:artifactId:1.0.0:war");
+
+        when(repositorySystem.createArtifactWithClassifier(anyString(), anyString(), anyString(), anyString(),
+                isNull())).thenReturn(artifact);
+        when(artifactResolver.resolveSignatures(anyCollection())).thenReturn(
+                Collections.singletonMap(artifact, artifactAsc));
+
+        SignatureCheckResult signatureCheckResult = aSignatureCheckResultBuilder()
+                .key(KeyInfo.builder()
+                        .fingerprint(new KeyFingerprint("0x12345678901234567890"))
+                        .date(new Date())
+                        .expirationDate(new Date())
+                        .build())
+                .status(SignatureStatus.SIGNATURE_VALID)
+                .build();
+
+        when(signatureUtils.checkSignature(any(), any(), any())).thenReturn(signatureCheckResult);
+
+        // when
+        mojo.execute();
+
+        // then
+        verify(signatureUtils).checkSignature(artifact, artifactAsc, pgpKeysCache);
+        verify(signatureUtils, times(2)).keyAlgorithmName(anyInt());
+        verify(signatureUtils).digestName(anyInt());
     }
 
     @Test

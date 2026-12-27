@@ -17,6 +17,10 @@ package org.simplify4u.plugins.pgp;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Instant;
+import java.util.Date;
+import java.util.Optional;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.simplify4u.plugins.TestUtils.aKeyInfo;
@@ -25,6 +29,9 @@ import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPPublicKey;
 import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 class PublicKeyUtilsTest {
 
@@ -152,6 +159,43 @@ class PublicKeyUtilsTest {
             assertThat(keyRingPack.isEmpty()).isFalse();
             assertThat(keyRingPack.hasPublicKeys()).isFalse();
             assertThat(keyRingPack.getRevocationSignature()).isNotNull();
+        }
+    }
+
+    static Stream<Arguments> keyExpirationDate() {
+        return Stream.of(
+                // primary key without expiration
+                Arguments.of("/EFE8086F9E93774E.asc", 0x164BD2247B936711L, null),
+                // primary key, self-signature with expiration
+                Arguments.of("/A62CBB78DFE2621D-expired.asc", 0xA62CBB78DFE2621DL, "2021-01-01T00:00:00Z"),
+                // primary key, extended expiration
+                Arguments.of("/A62CBB78DFE2621D-extended.asc", 0xA62CBB78DFE2621DL, "2022-06-01T00:00:00Z"),
+                // primary key, the newest self-signature is used
+                Arguments.of("/A62CBB78DFE2621D-both.gpg", 0xA62CBB78DFE2621DL, "2022-06-01T00:00:00Z"),
+                // primary key, the newest self-signature is not valid
+                Arguments.of("/A62CBB78DFE2621D-tampered.gpg", 0xA62CBB78DFE2621DL, "2021-01-01T00:00:00Z"),
+                // primary key
+                Arguments.of("/74F61643A5F258C6.asc", 0x74F61643A5F258C6L, "2021-01-01T00:00:00Z"),
+                // subkey without expiration, primary key expired
+                Arguments.of("/74F61643A5F258C6.asc", 0x5AE8B7EE3CB43557L, "2021-01-01T00:00:00Z"),
+                // subkey expired before primary key
+                Arguments.of("/74F61643A5F258C6.asc", 0xA2FB17FB6B587041L, "2020-07-01T00:00:00Z")
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource
+    void keyExpirationDate(String keyFile, long keyId, String expected) throws IOException, PGPException {
+        try (InputStream inputStream = getClass().getResourceAsStream(keyFile)) {
+            KeyId id = KeyId.from(keyId);
+            PublicKeyRingPack keyRingPack = PublicKeyUtils.loadPublicKeyRing(inputStream, id);
+            assertThat(keyRingPack.hasPublicKeys()).isTrue();
+
+            PGPPublicKeyRing publicKeyRing = keyRingPack.getPublicKeyRing();
+            PGPPublicKey key = id.getKeyFromRing(publicKeyRing);
+
+            assertThat(PublicKeyUtils.getKeyExpirationDate(key, publicKeyRing))
+                    .isEqualTo(Optional.ofNullable(expected).map(Instant::parse).map(Date::from));
         }
     }
 }
