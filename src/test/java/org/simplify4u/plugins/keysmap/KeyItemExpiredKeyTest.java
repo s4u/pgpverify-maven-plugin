@@ -21,6 +21,11 @@ import org.junit.jupiter.api.Test;
 class KeyItemExpiredKeyTest {
 
     @Test
+    void toStringShouldReturnDescription() {
+        Assertions.assertThat(new KeyItemExpiredKey()).hasToString("expiredKey");
+    }
+
+    @Test
     void twoInstanceShouldBeEqual() {
         KeyItemExpiredKey keyItemExpiredKey1 = new KeyItemExpiredKey();
         KeyItemExpiredKey keyItemExpiredKey2 = new KeyItemExpiredKey();
