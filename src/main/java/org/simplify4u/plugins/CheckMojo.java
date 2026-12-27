@@ -38,9 +38,11 @@ import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.plugins.annotations.ResolutionScope;
 import org.simplify4u.plugins.keysmap.KeysMap;
 import org.simplify4u.plugins.keysmap.KeysMapLocationConfig;
+import org.simplify4u.plugins.pgp.KeyInfo;
 import org.simplify4u.plugins.pgp.PublicKeyUtils;
 import org.simplify4u.plugins.pgp.ReportsUtils;
 import org.simplify4u.plugins.pgp.SignatureCheckResult;
+import org.simplify4u.plugins.pgp.SignatureInfo;
 
 /**
  * Check OpenPGP signature of all project and plugins dependencies.
@@ -276,49 +278,7 @@ public class CheckMojo extends AbstractVerifyMojo<CheckMojo.VerificationResult> 
                 verificationResultBuilder.error(!verifySignatureUnavailable(artifact));
                 break;
             case SIGNATURE_VALID:
-                verifyWeakSignature(signatureCheckResult.getSignature().getHashAlgorithm());
-
-                if (!keysMap.isValidKey(artifact, signatureCheckResult.getKey())) {
-                    String msg = String.format("%s = %s", ArtifactUtils.key(artifact),
-                            PublicKeyUtils.fingerprintForMaster(signatureCheckResult.getKey()));
-                    LOGGER.error("Not allowed artifact {} and keyID:\n\t{}\n\t{}",
-                            artifact.getId(), msg, signatureCheckResult.getKeyShowUrl());
-                    verificationResultBuilder.error(true);
-                    break;
-                }
-
-                if (signatureCheckResult.getKey().isExpiredAt(signatureCheckResult.getSignature().getDate())) {
-                    if (keysMap.isExpiredKey(artifact)) {
-                        logInfoWithQuiet("{} PGP key was expired at signature creation date, consistent with keys map.",
-                                artifact::getId);
-                    } else {
-                        String msg = String.format("%s = %s, %s", ArtifactUtils.key(artifact),
-                                PublicKeyUtils.fingerprintForMaster(signatureCheckResult.getKey()),
-                                KeysMap.EXPIRED_KEY);
-                        LOGGER.error("{} PGP key {} expired at {}, but signature was created at {}\n"
-                                        + "\tif it is expected, add to keys map:\n\t{}\n\t{}",
-                                artifact.getId(),
-                                PublicKeyUtils.keyIdDescription(signatureCheckResult.getKey()),
-                                signatureCheckResult.getKey().getExpirationDate(),
-                                signatureCheckResult.getSignature().getDate(),
-                                msg, signatureCheckResult.getKeyShowUrl());
-                        verificationResultBuilder.error(true);
-                        break;
-                    }
-                }
-
-                LOGGER.debug("signature.KeyAlgorithm: {} signature.hashAlgorithm: {}",
-                        signatureCheckResult.getKey().getAlgorithm(),
-                        signatureCheckResult.getSignature().getHashAlgorithm());
-                
-                if (!suppressSignatureOkLogging) {
-                    logInfoWithQuiet(PGP_VERIFICATION_RESULT_FORMAT, artifact::getId, () -> "OK",
-                            () -> PublicKeyUtils.keyIdDescription(signatureCheckResult.getKey()),
-                            () -> signatureCheckResult.getKey().getUids());
-                }
-
-
-                verificationResultBuilder.error(false);
+                verificationResultBuilder.error(!verifyValidSignature(artifact, signatureCheckResult));
                 break;
             case SIGNATURE_INVALID:
                 if (keysMap.isBrokenSignature(artifact)) {
@@ -386,6 +346,74 @@ public class CheckMojo extends AbstractVerifyMojo<CheckMojo.VerificationResult> 
         }
     }
 
+
+    /**
+     * Verify artifact with valid signature against keys map.
+     *
+     * @param artifact             the artifact to verify
+     * @param signatureCheckResult result of signature check
+     * @return <code>true</code> if verification is successful
+     */
+    private boolean verifyValidSignature(Artifact artifact, SignatureCheckResult signatureCheckResult) {
+
+        KeyInfo key = signatureCheckResult.getKey();
+        SignatureInfo signature = signatureCheckResult.getSignature();
+
+        verifyWeakSignature(signature.getHashAlgorithm());
+
+        if (!keysMap.isValidKey(artifact, key)) {
+            String msg = String.format("%s = %s", ArtifactUtils.key(artifact),
+                    PublicKeyUtils.fingerprintForMaster(key));
+            LOGGER.error("Not allowed artifact {} and keyID:\n\t{}\n\t{}",
+                    artifact.getId(), msg, signatureCheckResult.getKeyShowUrl());
+            return false;
+        }
+
+        if (!verifyExpiredKey(artifact, signatureCheckResult)) {
+            return false;
+        }
+
+        LOGGER.debug("signature.KeyAlgorithm: {} signature.hashAlgorithm: {}",
+                key.getAlgorithm(), signature.getHashAlgorithm());
+
+        if (!suppressSignatureOkLogging) {
+            logInfoWithQuiet(PGP_VERIFICATION_RESULT_FORMAT, artifact::getId, () -> "OK",
+                    () -> PublicKeyUtils.keyIdDescription(key), key::getUids);
+        }
+
+        return true;
+    }
+
+    /**
+     * Verify if key was not expired at signature creation date or expired key is allowed by keys map.
+     *
+     * @param artifact             the artifact to verify
+     * @param signatureCheckResult result of signature check
+     * @return <code>true</code> if key was not expired or expired key is allowed
+     */
+    private boolean verifyExpiredKey(Artifact artifact, SignatureCheckResult signatureCheckResult) {
+
+        KeyInfo key = signatureCheckResult.getKey();
+        SignatureInfo signature = signatureCheckResult.getSignature();
+
+        if (!key.isExpiredAt(signature.getDate())) {
+            return true;
+        }
+
+        if (keysMap.isExpiredKey(artifact)) {
+            logInfoWithQuiet("{} PGP key was expired at signature creation date, consistent with keys map.",
+                    artifact::getId);
+            return true;
+        }
+
+        String msg = String.format("%s = %s, %s", ArtifactUtils.key(artifact),
+                PublicKeyUtils.fingerprintForMaster(key), KeysMap.EXPIRED_KEY);
+        LOGGER.error("{} PGP key {} expired at {}, but signature was created at {}\n"
+                        + "\tif it is expected, add to keys map:\n\t{}\n\t{}",
+                artifact.getId(), PublicKeyUtils.keyIdDescription(key), key.getExpirationDate(),
+                signature.getDate(), msg, signatureCheckResult.getKeyShowUrl());
+        return false;
+    }
 
     private void verifyWeakSignature(int hashAlgorithm) {
         final String weakHashAlgorithm = signatureUtils.checkWeakHashAlgorithm(hashAlgorithm);
