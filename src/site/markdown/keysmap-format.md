@@ -27,6 +27,7 @@ each fingerprint must start with `0x`. Whitespace is allowed in hex fingerprint.
 - `noSig`    - allow artifact without signature
 - `badSig`   - allow artifact with invalid signature
 - `noKey`    - allow that key for artifact will not exist on public key servers
+- `expiredKey` - allow artifact signed by key which was expired at signature creation date
 
 The order of items and matching
 -------------------------------
@@ -71,6 +72,21 @@ We can mark such key with exclamation ❗ prefix.
 like:
  
     test.groupId:artifactId:1.0.0 = !0x1234567890123456789012345678901234567890  
+
+Expired key
+--------
+
+Signature created after the expiration date of the key is treated as an error.
+
+Key which is expired now, but was valid at signature creation date, is accepted.
+
+The expiration date is taken from the newest valid self-signature of the key,
+subkey also expires when its primary key expires.
+
+When signature created by expired key is expected, it can be allowed by `expiredKey` special value,
+fingerprint of the key is still required:
+
+    test.groupId:artifactId:1.0.0 = 0x1234567890123456789012345678901234567890, expiredKey
 
 Examples
 --------

@@ -287,6 +287,26 @@ public class CheckMojo extends AbstractVerifyMojo<CheckMojo.VerificationResult> 
                     break;
                 }
 
+                if (signatureCheckResult.getKey().isExpiredAt(signatureCheckResult.getSignature().getDate())) {
+                    if (keysMap.isExpiredKey(artifact)) {
+                        logInfoWithQuiet("{} PGP key was expired at signature creation date, consistent with keys map.",
+                                artifact::getId);
+                    } else {
+                        String msg = String.format("%s = %s, %s", ArtifactUtils.key(artifact),
+                                PublicKeyUtils.fingerprintForMaster(signatureCheckResult.getKey()),
+                                KeysMap.EXPIRED_KEY);
+                        LOGGER.error("{} PGP key {} expired at {}, but signature was created at {}\n"
+                                        + "\tif it is expected, add to keys map:\n\t{}\n\t{}",
+                                artifact.getId(),
+                                PublicKeyUtils.keyIdDescription(signatureCheckResult.getKey()),
+                                signatureCheckResult.getKey().getExpirationDate(),
+                                signatureCheckResult.getSignature().getDate(),
+                                msg, signatureCheckResult.getKeyShowUrl());
+                        verificationResultBuilder.error(true);
+                        break;
+                    }
+                }
+
                 LOGGER.debug("signature.KeyAlgorithm: {} signature.hashAlgorithm: {}",
                         signatureCheckResult.getKey().getAlgorithm(),
                         signatureCheckResult.getSignature().getHashAlgorithm());

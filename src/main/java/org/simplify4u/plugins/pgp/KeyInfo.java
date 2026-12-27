@@ -43,5 +43,17 @@ public class KeyInfo {
 
     Date date;
 
+    Date expirationDate;
+
     boolean revoked;
+
+    /**
+     * Check if key was expired at given date.
+     *
+     * @param date a date to check, typically signature creation date
+     * @return true if key was expired at given date
+     */
+    public boolean isExpiredAt(Date date) {
+        return expirationDate != null && date != null && !date.before(expirationDate);
+    }
 }

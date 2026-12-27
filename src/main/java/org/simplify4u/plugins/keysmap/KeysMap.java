@@ -44,6 +44,11 @@ import org.simplify4u.plugins.pgp.KeyInfo;
 @Named
 public class KeysMap {
 
+    /**
+     * Special value in keys map which allows a key expired at signature creation date.
+     */
+    public static final String EXPIRED_KEY = KeyItemExpiredKey.DESC;
+
     private ResourceManager resourceManager;
 
     private final Map<ArtifactPattern, KeyItems> items = new HashMap<>();
@@ -125,6 +130,22 @@ public class KeysMap {
         return items.entrySet().stream()
                 .filter(entry -> entry.getKey().isMatch(artifactData))
                 .anyMatch(entry -> entry.getValue().isKeyMissing());
+    }
+
+    /**
+     * Key for signature can be expired at signature creation time.
+     *
+     * @param artifact artifact to test
+     *
+     * @return expired key status
+     */
+    public boolean isExpiredKey(Artifact artifact) {
+
+        ArtifactData artifactData = new ArtifactData(artifact);
+
+        return items.entrySet().stream()
+                .filter(entry -> entry.getKey().isMatch(artifactData))
+                .anyMatch(entry -> entry.getValue().isExpiredKey());
     }
 
     public boolean isWithKey(Artifact artifact) {

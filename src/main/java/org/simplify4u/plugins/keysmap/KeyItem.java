@@ -50,6 +50,15 @@ interface KeyItem {
     }
 
     /**
+     * Key for signature can be expired at signature creation time.
+     *
+     * @return expired key status
+     */
+    default boolean isExpiredKey() {
+        return false;
+    }
+
+    /**
      * Check if current key mach with given key.
      *
      * @param keyInfo key to test

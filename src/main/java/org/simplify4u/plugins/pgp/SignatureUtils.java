@@ -318,6 +318,8 @@ public class SignatureUtils {
                     .algorithm(publicKey.getAlgorithm())
                     .bits(publicKey.getBitStrength())
                     .date(publicKey.getCreationTime())
+                    .expirationDate(PublicKeyUtils.getKeyExpirationDate(publicKey, publicKeys.getPublicKeyRing())
+                            .orElse(null))
                     .revoked(publicKey.hasRevocation())
                     .build());
         }

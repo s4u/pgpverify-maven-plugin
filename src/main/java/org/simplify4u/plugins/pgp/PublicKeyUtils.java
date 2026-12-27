@@ -19,14 +19,18 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
+import java.util.Comparator;
+import java.util.Date;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 
+import io.vavr.CheckedPredicate;
 import io.vavr.control.Try;
 import lombok.extern.slf4j.Slf4j;
 import org.bouncycastle.openpgp.PGPException;
@@ -35,6 +39,7 @@ import org.bouncycastle.openpgp.PGPPublicKey;
 import org.bouncycastle.openpgp.PGPPublicKeyRing;
 import org.bouncycastle.openpgp.PGPSignature;
 import org.bouncycastle.openpgp.PGPSignatureList;
+import org.bouncycastle.openpgp.PGPSignatureSubpacketVector;
 import org.bouncycastle.openpgp.PGPUtil;
 import org.bouncycastle.openpgp.operator.bc.BcKeyFingerprintCalculator;
 import org.bouncycastle.openpgp.operator.bc.BcPGPContentVerifierBuilderProvider;
@@ -121,6 +126,82 @@ public final class PublicKeyUtils {
         return ret.stream()
                 .map(b -> new String(b, StandardCharsets.UTF_8))
                 .collect(Collectors.toSet());
+    }
+
+    /**
+     * Calculate expiration date of given key.
+     * <p>
+     * Key expiration time is taken from the newest verified self-signature - for the primary key from user ID
+     * certifications and direct key signatures, for a subkey from subkey binding signatures.
+     * A subkey expires also when the primary key expires.
+     *
+     * @param publicKey     given key
+     * @param publicKeyRing keys ring with master and sub keys
+     * @return expiration date or empty if key does not expire
+     */
+    static Optional<Date> getKeyExpirationDate(PGPPublicKey publicKey, PGPPublicKeyRing publicKeyRing) {
+
+        PGPPublicKey primaryKey = publicKeyRing.getPublicKey();
+
+        Optional<Date> expirationDate = newestVerifiedSelfSignature(publicKey, primaryKey)
+                .flatMap(sig -> keyExpirationDate(publicKey, sig));
+
+        if (publicKey.isMasterKey()) {
+            return expirationDate;
+        }
+
+        Optional<Date> primaryExpirationDate = getKeyExpirationDate(primaryKey, publicKeyRing);
+
+        return Stream.of(expirationDate, primaryExpirationDate)
+                .filter(Optional::isPresent)
+                .map(Optional::get)
+                .min(Comparator.naturalOrder());
+    }
+
+    private static Optional<Date> keyExpirationDate(PGPPublicKey publicKey, PGPSignature selfSignature) {
+        return Optional.ofNullable(selfSignature.getHashedSubPackets())
+                .map(PGPSignatureSubpacketVector::getKeyExpirationTime)
+                .filter(seconds -> seconds > 0)
+                .map(seconds -> new Date(publicKey.getCreationTime().getTime() + seconds * 1000L));
+    }
+
+    private static Optional<PGPSignature> newestVerifiedSelfSignature(PGPPublicKey publicKey,
+            PGPPublicKey primaryKey) {
+
+        Stream<PGPSignature> verifiedSignatures;
+
+        if (publicKey.isMasterKey()) {
+            Stream<PGPSignature> userIdSignatures = stream(publicKey.getRawUserIDs())
+                    .flatMap(rawUserId -> stream(publicKey.getSignaturesForID(rawUserId))
+                            .filter(sig -> sig.isCertification()
+                                    && verifySignature(sig, s -> s.verifyCertification(rawUserId, primaryKey),
+                                    primaryKey)));
+
+            Stream<PGPSignature> directKeySignatures = stream(publicKey.getSignaturesOfType(PGPSignature.DIRECT_KEY))
+                    .filter(sig -> verifySignature(sig, s -> s.verifyCertification(primaryKey), primaryKey));
+
+            verifiedSignatures = Stream.concat(userIdSignatures, directKeySignatures);
+        } else {
+            verifiedSignatures = stream(publicKey.getSignaturesOfType(PGPSignature.SUBKEY_BINDING))
+                    .filter(sig -> verifySignature(sig, s -> s.verifyCertification(primaryKey, publicKey),
+                            primaryKey));
+        }
+
+        return verifiedSignatures.max(Comparator.comparing(PGPSignature::getCreationTime));
+    }
+
+    private static boolean verifySignature(PGPSignature signature,
+            CheckedPredicate<PGPSignature> verifier, PGPPublicKey primaryKey) {
+        return Try.of(() -> {
+            signature.init(new BcPGPContentVerifierBuilderProvider(), primaryKey);
+            return verifier.test(signature);
+        }).onFailure(e -> LOGGER.debug("Signature verification failed for key: {} - {}",
+                fingerprint(primaryKey), e.getMessage())).getOrElse(false);
+    }
+
+    private static <T> Stream<T> stream(Iterator<T> iterator) {
+        Iterable<T> iterable = () -> iterator;
+        return StreamSupport.stream(iterable.spliterator(), false);
     }
 
     /**

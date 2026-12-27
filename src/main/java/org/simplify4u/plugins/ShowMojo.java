@@ -156,6 +156,9 @@ public class ShowMojo extends AbstractPGPMojo {
                     messageBuilder.a("\tmaster key:  ").strong(masterKey).newline()
             );
             messageBuilder.a("\tcreate date: ").strong(key.getDate()).newline();
+            Optional.ofNullable(key.getExpirationDate()).ifPresent(expirationDate ->
+                    messageBuilder.a("\texpire date: ").strong(expirationDate).newline()
+            );
             messageBuilder.a("\tuids:        ").strong(key.getUids()).newline();
             if (key.isRevoked()) {
                 messageBuilder.strong("\tkey is revoked").newline();
