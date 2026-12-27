@@ -134,8 +134,7 @@ public class ShowMojoTest {
     }
 
     @Test
-    void shouldProcessArtifactWithKeyExpirationDate() throws MojoFailureException, MojoExecutionException,
-            IOException {
+    void shouldProcessArtifactWithKeyExpirationDate() throws MojoFailureException, MojoExecutionException {
 
         Artifact artifact = TestArtifactBuilder.testArtifact().build();
         Artifact artifactAsc = TestArtifactBuilder.testArtifact().packaging("jar.asc").build();
