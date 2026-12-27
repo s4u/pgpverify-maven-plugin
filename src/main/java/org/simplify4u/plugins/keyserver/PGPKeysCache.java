@@ -20,6 +20,7 @@ import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.URI;
 import java.nio.file.FileSystemException;
@@ -28,8 +29,10 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
@@ -41,7 +44,11 @@ import static org.simplify4u.plugins.utils.ExceptionUtils.getMessage;
 
 import io.vavr.control.Try;
 import lombok.extern.slf4j.Slf4j;
+import org.bouncycastle.bcpg.ArmoredInputStream;
+import org.bouncycastle.bcpg.ArmoredOutputStream;
 import org.bouncycastle.openpgp.PGPException;
+import org.bouncycastle.openpgp.PGPUtil;
+import org.bouncycastle.util.io.Streams;
 import org.simplify4u.plugins.pgp.KeyId;
 import org.simplify4u.plugins.pgp.PublicKeyRingPack;
 import org.simplify4u.plugins.pgp.PublicKeyUtils;
@@ -60,8 +67,12 @@ public class PGPKeysCache {
 
     private static final Pattern KEY_SERVERS_SPLIT_PATTERN = Pattern.compile("[;,\\s]");
 
+    private static final String CHECK_TIME_VALUE = "pgpverify-maven-plugin checked: ";
+    static final String CHECK_TIME_COMMENT = ArmoredOutputStream.COMMENT_HDR + ": " + CHECK_TIME_VALUE;
+
     private File cachePath;
     private int notFoundRefreshHours;
+    private int refreshDays;
     private KeyServerList keyServerList;
     private boolean offLine;
 
@@ -86,6 +97,7 @@ public class PGPKeysCache {
 
         this.cachePath = cacheSettings.getCachePath();
         this.notFoundRefreshHours = cacheSettings.getNotFoundRefreshHours();
+        this.refreshDays = cacheSettings.getRefreshDays();
         this.keyServerList = createKeyServerList(pgpKeysServerClients, cacheSettings.isLoadBalance());
         this.offLine = cacheSettings.isOffLine();
 
@@ -172,7 +184,10 @@ public class PGPKeysCache {
                 // load from cache
                 PublicKeyRingPack keyRing = loadKeyFromFile(keyFile, keyID);
                 if (!keyRing.isEmpty()) {
-                    return keyRing;
+                    if (offLine || !isRefreshNeeded(keyFile)) {
+                        return keyRing;
+                    }
+                    return refreshKey(keyFile, keyID, keyRing);
                 }
             }
 
@@ -186,6 +201,132 @@ public class PGPKeysCache {
                     .onFailure(PGPKeyNotFound.class, e -> writeNotFoundCache(path))
                     .get();
         }
+    }
+
+    /**
+     * Check if key from cache should be downloaded again.
+     * <p>
+     * Time of last check is stored in cache file comment,
+     * for key without such comment, e.g. stored by previous plugin version, last modification time of file is used.
+     */
+    private boolean isRefreshNeeded(Path keyFile) {
+        Optional<Instant> checkTime = readCheckTime(keyFile);
+        if (!checkTime.isPresent()) {
+            checkTime = Try.of(() -> Files.getLastModifiedTime(keyFile).toInstant())
+                    .onFailure(e -> LOGGER.debug("Read modification time of: {} exception: {}",
+                            keyFile, getMessage(e)))
+                    .toJavaOptional();
+        }
+
+        return checkTime
+                .map(time -> time.plus(Duration.ofDays(refreshDays)).isBefore(Instant.now()))
+                .orElse(true);
+    }
+
+    /**
+     * Download key again from key servers.
+     * <p>
+     * When download fails, key from cache is used and next try will be done after refresh period.
+     */
+    private PublicKeyRingPack refreshKey(Path keyFile, KeyId keyID, PublicKeyRingPack cachedKeyRing) {
+        LOGGER.debug("Refresh key {} in cache {}", keyID, keyFile);
+        return Try.of(() -> keyServerList.execute(keysServerClient -> receiveKey(keyFile, keyID, keysServerClient)))
+                .onFailure(e -> {
+                    LOGGER.warn("Refresh key {} from key servers failed, key from cache is used - {}",
+                            keyID, getMessage(e));
+                    Try.run(() -> writeCheckTime(keyFile, Instant.now()))
+                            .onFailure(we -> LOGGER.warn("Write check time to: {} exception: {}",
+                                    keyFile, getMessage(we)));
+                })
+                .getOrElse(cachedKeyRing);
+    }
+
+    /**
+     * Read time of last check of key on key servers from armor header comment of cache file.
+     *
+     * @param keyFile cache file
+     * @return time of last check or empty if not present
+     */
+    static Optional<Instant> readCheckTime(Path keyFile) {
+        try (InputStream inputStream = PGPUtil.getDecoderStream(Files.newInputStream(keyFile))) {
+            return armorHeaders(inputStream).stream()
+                    .filter(header -> header.startsWith(CHECK_TIME_COMMENT))
+                    .findFirst()
+                    .map(header -> header.substring(CHECK_TIME_COMMENT.length()).trim())
+                    .flatMap(value -> Try.of(() -> Instant.parse(value)).toJavaOptional());
+        } catch (IOException e) {
+            LOGGER.debug("Read check time from: {} exception: {}", keyFile, getMessage(e));
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Store time of last check of key on key servers in armor header comment of cache file.
+     * <p>
+     * Other armor headers and key data are preserved, binary key is armored.
+     *
+     * @param keyFile   cache file
+     * @param checkTime time of check
+     * @throws IOException in case of problems
+     */
+    static void writeCheckTime(Path keyFile, Instant checkTime) throws IOException {
+
+        List<String> headers;
+        byte[] keyData;
+        try (InputStream inputStream = PGPUtil.getDecoderStream(Files.newInputStream(keyFile))) {
+            headers = armorHeaders(inputStream).stream()
+                    .filter(header -> !header.startsWith(CHECK_TIME_COMMENT))
+                    .collect(Collectors.toList());
+            keyData = Streams.readAll(inputStream);
+        }
+
+        // default headers of new stream are removed, headers from key file are copied
+        ArmoredOutputStream.Builder armoredBuilder = ArmoredOutputStream.builder()
+                .clearHeaders()
+                .addComment(CHECK_TIME_VALUE + checkTime);
+        headers.forEach(header -> addArmorHeader(armoredBuilder, header));
+
+        try (OutputStream fileOutput = Files.newOutputStream(keyFile);
+             ArmoredOutputStream output = armoredBuilder.build(fileOutput)) {
+            output.write(keyData);
+        }
+    }
+
+    private static void addArmorHeader(ArmoredOutputStream.Builder armoredBuilder, String header) {
+        int separator = header.indexOf(": ");
+        if (separator <= 0) {
+            return;
+        }
+
+        String name = header.substring(0, separator);
+        String value = header.substring(separator + 2);
+        switch (name) {
+            case ArmoredOutputStream.VERSION_HDR:
+                armoredBuilder.setVersion(value);
+                break;
+            case ArmoredOutputStream.COMMENT_HDR:
+                armoredBuilder.addComment(value);
+                break;
+            case ArmoredOutputStream.MESSAGE_ID_HDR:
+                armoredBuilder.setMessageId(value);
+                break;
+            case ArmoredOutputStream.CHARSET_HDR:
+                armoredBuilder.setCharset(value);
+                break;
+            default:
+                LOGGER.debug("Skip armor header: {}", header);
+                break;
+        }
+    }
+
+    private static List<String> armorHeaders(InputStream inputStream) {
+        if (inputStream instanceof ArmoredInputStream) {
+            String[] headers = ((ArmoredInputStream) inputStream).getArmorHeaders();
+            if (headers != null) {
+                return Arrays.asList(headers);
+            }
+        }
+        return Collections.emptyList();
     }
 
     private void writeNotFoundCache(String keyFilePath) {
@@ -242,6 +383,14 @@ public class PGPKeysCache {
         return keyRing;
     }
 
+    private static PublicKeyRingPack loadKeyFromPartFile(Path partFile, KeyId keyID) throws IOException {
+        try (InputStream keyFileStream = Files.newInputStream(partFile)) {
+            return PublicKeyUtils.loadPublicKeyRing(keyFileStream, keyID);
+        } catch (PGPException e) {
+            throw new IOException(e);
+        }
+    }
+
     private static PublicKeyRingPack receiveKey(Path keyFile, KeyId keyId, PGPKeysServerClient keysServerClient)
             throws IOException {
         Path dir = keyFile.getParent();
@@ -258,25 +407,29 @@ public class PGPKeysCache {
 
         Path partFile = Files.createTempFile(String.valueOf(keyId), "pgp-public-key");
 
+        PublicKeyRingPack keyRingPack;
         try {
             try (BufferedOutputStream output = new BufferedOutputStream(Files.newOutputStream(partFile))) {
                 keysServerClient.copyKeyToOutputStream(keyId, output, PGPKeysCache::onRetry);
             }
+
+            // try load key before store in cache, so existing key in cache is not overwritten by wrong one
+            keyRingPack = loadKeyFromPartFile(partFile, keyId);
+            if (keyRingPack.isEmpty()) {
+                throw new IOException(String.format("Can't find public key %s in download file: %s",
+                        keyId, keyFile));
+            }
+
+            writeCheckTime(partFile, Instant.now());
             moveFile(partFile, keyFile);
         } catch (IOException e) {
             // if error try to remove file
-            deleteFile(keyFile);
             deleteFile(partFile);
             throw e;
         }
 
         LOGGER.info("Receive key: {}{}\tto {}", keysServerClient.getUriForGetKey(keyId), NL, keyFile);
 
-        // try load key
-        PublicKeyRingPack keyRingPack = loadKeyFromFile(keyFile, keyId);
-        if (keyRingPack.isEmpty()) {
-            throw new IOException(String.format("Can't find public key %s in download file: %s", keyId, keyFile));
-        }
         return keyRingPack;
     }
 

@@ -75,6 +75,21 @@ public abstract class AbstractPGPMojo extends AbstractMojo {
     private int keyNotFoundRefreshHour;
 
     /**
+     * Keys downloaded from key servers are stored in cache.
+     * <p>
+     * Key from cache will be downloaded again from key servers when the last check is older than given days,
+     * so changes of key, like revocation or extended expiration date, will be noticed.
+     * <p>
+     * Time of last check is stored in the cache file, for files from previous plugin versions
+     * the file modification time is used.
+     * When download fails, key from cache is still used.
+     *
+     * @since 1.20.0
+     */
+    @Parameter(defaultValue = "30")
+    private int keyRefreshDay;
+
+    /**
      * PGP public key servers address.
      *
      * <p>
@@ -155,6 +170,7 @@ public abstract class AbstractPGPMojo extends AbstractMojo {
                 .keyServers(pgpKeyServer)
                 .loadBalance(pgpKeyServerLoadBalance)
                 .notFoundRefreshHours(keyNotFoundRefreshHour)
+                .refreshDays(keyRefreshDay)
                 .offLine(session.isOffline())
                 .build();
 
