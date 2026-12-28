@@ -37,6 +37,7 @@ import org.bouncycastle.bcpg.PublicKeyAlgorithmTags;
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPSignature;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mockito;
 import org.simplify4u.plugins.TestArtifactBuilder;
@@ -257,6 +258,39 @@ public class SignatureUtilsTest {
         assertThat(signatureInfo.getStatus()).isEqualTo(SignatureStatus.ERROR);
         assertThat(signatureInfo.getErrorMessage()).isEqualTo("Test Exception");
         assertThat(signatureInfo.getErrorCause()).isExactlyInstanceOf(IOException.class);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "/F36A656B220DD46A-revocation.asc, true",
+            "/F36A656B220DD46A-revocation-tampered.asc, false",
+            "/F36A656B220DD46A-revoked.asc, true",
+            "/F36A656B220DD46A-revoked-tampered.asc, false"
+    })
+    void keyRevokedOnlyWithVerifiedRevocationSignature(String keyFile, boolean revoked)
+            throws IOException, PGPException {
+
+        Artifact artifact = TestArtifactBuilder.testArtifact()
+                .file(new File(getClass().getResource("/helloworld-1.0.jar").getFile()))
+                .build();
+
+        Artifact artifactAsc = TestArtifactBuilder.testArtifact()
+                .file(new File(getClass().getResource("/helloworld-1.0.jar.F36A656B220DD46A.asc").getFile()))
+                .build();
+
+        PublicKeyRingPack keyRingPack;
+        try (InputStream inputStream = getClass().getResourceAsStream(keyFile)) {
+            keyRingPack = PublicKeyUtils.loadPublicKeyRing(inputStream, KeyId.from(0xF36A656B220DD46AL));
+        }
+
+        PGPKeysCache keysCache = Mockito.mock(PGPKeysCache.class);
+        when(keysCache.getKeyRing(any())).thenReturn(keyRingPack);
+
+        SignatureCheckResult signatureInfo = signatureUtils.checkSignature(artifact, artifactAsc, keysCache);
+
+        assertThat(signatureInfo.getStatus()).isEqualTo(SignatureStatus.SIGNATURE_VALID);
+        assertThat(signatureInfo.getKey().isRevoked()).isEqualTo(revoked);
+        assertThat(signatureInfo.getRevocationSignature() != null).isEqualTo(revoked);
     }
 
     @Test
