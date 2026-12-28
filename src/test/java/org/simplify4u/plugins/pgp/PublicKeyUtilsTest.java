@@ -162,6 +162,29 @@ class PublicKeyUtilsTest {
         }
     }
 
+    static Stream<Arguments> keyRevocationSignature() {
+        return Stream.of(
+                // revocation certificate after key
+                Arguments.of("/F36A656B220DD46A-revocation.asc", true),
+                Arguments.of("/F36A656B220DD46A-revocation-tampered.asc", false),
+                // revocation in key
+                Arguments.of("/F36A656B220DD46A-revoked.asc", true),
+                Arguments.of("/F36A656B220DD46A-revoked-tampered.asc", false)
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource
+    void keyRevocationSignature(String keyFile, boolean revoked) throws IOException, PGPException {
+        try (InputStream inputStream = getClass().getResourceAsStream(keyFile)) {
+            PublicKeyRingPack keyRingPack = PublicKeyUtils.loadPublicKeyRing(inputStream,
+                    KeyId.from(0xF36A656B220DD46AL));
+
+            assertThat(keyRingPack.hasPublicKeys()).isTrue();
+            assertThat(keyRingPack.hasRevocationSignature()).isEqualTo(revoked);
+        }
+    }
+
     static Stream<Arguments> keyExpirationDate() {
         return Stream.of(
                 // primary key without expiration
@@ -196,6 +219,29 @@ class PublicKeyUtilsTest {
 
             assertThat(PublicKeyUtils.getKeyExpirationDate(key, publicKeyRing))
                     .isEqualTo(Optional.ofNullable(expected).map(Instant::parse).map(Date::from));
+        }
+    }
+
+    /**
+     * Subkey binding signature contains issuer key ID of other subkey in unhashed subpackets,
+     * master key must be the primary key of key ring.
+     */
+    @Test
+    void masterKeyIsPrimaryKeyOfKeyRing() throws IOException, PGPException {
+        try (InputStream inputStream = getClass().getResourceAsStream("/B3C2BED1F84CA8A8.asc")) {
+            KeyId keyId = KeyId.from(0xB3C2BED1F84CA8A8L);
+            PublicKeyRingPack keyRingPack = PublicKeyUtils.loadPublicKeyRing(inputStream, keyId);
+
+            assertThat(keyRingPack.hasPublicKeys()).isTrue();
+            PGPPublicKeyRing publicKeyRing = keyRingPack.getPublicKeyRing();
+            PGPPublicKey key = keyId.getKeyFromRing(publicKeyRing);
+
+            assertThat(PublicKeyUtils.getMasterKey(key, publicKeyRing))
+                    .map(PublicKeyUtils::fingerprint)
+                    .hasValue("0x58310B031B20C13F14A23D429AAD83CDA7627AEA");
+
+            assertThat(PublicKeyUtils.getUserIDs(key, publicKeyRing))
+                    .containsOnly("Attacker <attacker@example.net>");
         }
     }
 }

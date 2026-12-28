@@ -320,7 +320,10 @@ public class SignatureUtils {
                     .date(publicKey.getCreationTime())
                     .expirationDate(PublicKeyUtils.getKeyExpirationDate(publicKey, publicKeys.getPublicKeyRing())
                             .orElse(null))
-                    .revoked(publicKey.hasRevocation())
+                    // primary key revocation is verified when key ring is loaded,
+                    // subkey is loaded only with verified revocation
+                    .revoked(publicKey.isMasterKey()
+                            ? publicKeys.hasRevocationSignature() : publicKey.hasRevocation())
                     .build());
         }
 

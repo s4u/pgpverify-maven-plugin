@@ -18,11 +18,13 @@ package org.simplify4u.plugins.pgp;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -95,7 +97,7 @@ public final class PublicKeyUtils {
      *
      * @param publicKey given key
      * @param publicKeyRing keys ring with master and sub keys
-     * @return master key of empty if not found or given key is master key
+     * @return primary key of key ring or empty if given key is master key
      */
     static Optional<PGPPublicKey> getMasterKey(PGPPublicKey publicKey, PGPPublicKeyRing publicKeyRing) {
 
@@ -103,13 +105,8 @@ public final class PublicKeyUtils {
             return Optional.empty();
         }
 
-        Iterator<?> signatures = publicKey.getSignaturesOfType(PGPSignature.SUBKEY_BINDING);
-        if (signatures.hasNext()) {
-            PGPSignature sig = (PGPSignature) signatures.next();
-            return Optional.ofNullable(publicKeyRing.getPublicKey(sig.getKeyID()));
-        }
-
-        return Optional.empty();
+        // subkeys binding signatures are verified against the primary key when key ring is loaded
+        return Optional.of(publicKeyRing.getPublicKey());
     }
 
     static Collection<String> getUserIDs(PGPPublicKey publicKey, PGPPublicKeyRing publicKeyRing) {
@@ -220,7 +217,7 @@ public final class PublicKeyUtils {
         PGPObjectFactory pgpFact = new PGPObjectFactory(keyIn, new BcKeyFingerprintCalculator());
 
         Optional<PGPPublicKeyRing> publicKeyRing = Optional.empty();
-        Optional<PGPSignature> revocationSignature = Optional.empty();
+        List<PGPSignature> revocationSignatures = new ArrayList<>();
 
         for (Object obj = pgpFact.nextObject(); obj != null; obj = pgpFact.nextObject()) {
             if (obj instanceof PGPPublicKeyRing) {
@@ -230,33 +227,59 @@ public final class PublicKeyUtils {
                 }
             } else if (obj instanceof PGPSignatureList) {
                 // we have only signatures without public keys ...
-                PGPSignatureList signatureList = (PGPSignatureList) obj;
-                revocationSignature = StreamSupport.stream(signatureList.spliterator(), false)
-                        .filter(s -> s.getSignatureType() == PGPSignature.KEY_REVOCATION)
-                        .filter(s -> s.getKeyID() == keyId.getId())
-                        .findAny();
+                addKeyRevocationSignatures((PGPSignatureList) obj, keyId, revocationSignatures);
             } else {
                 LOGGER.warn("Invalid object item {} for keyId: {}", obj.getClass().getName(), keyId);
             }
         }
 
+        Optional<PGPSignature> revocationSignature;
         if (publicKeyRing.isPresent()) {
             verifyPublicKeyRing(publicKeyRing.get());
             PGPPublicKey key = keyId.getKeyFromRing(publicKeyRing.get());
-            if (key.hasRevocation() && !revocationSignature.isPresent()) {
-                Iterator<PGPSignature> signaturesOfType = key.getSignaturesOfType(PGPSignature.KEY_REVOCATION);
-                if (signaturesOfType.hasNext()) {
-                    revocationSignature = Optional.of(signaturesOfType.next());
-                }
-            }
+            revocationSignature = verifiedKeyRevocationSignature(key, revocationSignatures);
+        } else {
+            // without public key, revocation signature can not be verified
+            revocationSignature = revocationSignatures.stream().findFirst();
         }
-
-
 
         return PublicKeyRingPack.builder()
                 .publicKeyRing(publicKeyRing.orElse(null))
                 .revocationSignature(revocationSignature.orElse(null))
                 .build();
+    }
+
+    /**
+     * Add key revocation signatures for given keyId from signature list.
+     *
+     * @param signatureList        signatures to check
+     * @param keyId                key ID of revoked key
+     * @param revocationSignatures list where found revocation signatures are added
+     */
+    private static void addKeyRevocationSignatures(PGPSignatureList signatureList, KeyId keyId,
+            List<PGPSignature> revocationSignatures) {
+
+        for (PGPSignature s : signatureList) {
+            if (s.getSignatureType() == PGPSignature.KEY_REVOCATION && s.getKeyID() == keyId.getId()) {
+                revocationSignatures.add(s);
+            }
+        }
+    }
+
+    /**
+     * Find key revocation signature, from given signatures or from the key itself, verified by the key.
+     *
+     * @param key                  revoked key
+     * @param revocationSignatures revocation signatures loaded without public key
+     * @return verified revocation signature or empty if not found
+     */
+    private static Optional<PGPSignature> verifiedKeyRevocationSignature(PGPPublicKey key,
+            List<PGPSignature> revocationSignatures) {
+
+        return Stream.concat(revocationSignatures.stream(),
+                        stream(key.getSignaturesOfType(PGPSignature.KEY_REVOCATION)))
+                .filter(sig -> verifySignature(sig, s -> s.verifyCertification(key), key))
+                .findFirst();
     }
 
     /**
@@ -278,23 +301,20 @@ public final class PublicKeyUtils {
 
         AtomicBoolean hasValidSignature = new AtomicBoolean(false);
 
+        // subkey binding and revocation signatures are always issued by the primary key,
+        // issuer from signature is not used - it can be in unhashed subpackets
+        PGPPublicKey masterKey = publicKeyRing.getPublicKey();
+
         Iterator<?> it = subKey.getSignaturesOfType(signatureTypeToCheck);
         it.forEachRemaining(s -> Try.run(() -> {
                     PGPSignature sig = (PGPSignature) s;
 
-                    PGPPublicKey masterKey = publicKeyRing.getPublicKey(sig.getKeyID());
-                    if (masterKey != null) {
-                        sig.init(new BcPGPContentVerifierBuilderProvider(), masterKey);
-                        if (sig.verifyCertification(masterKey, subKey)) {
-                            hasValidSignature.set(true);
-                        } else {
-                            LOGGER.debug("Invalid signature [{}] type: {} for subKey: {}",
-                                    sig.getCreationTime(), sig.getSignatureType(), fingerprint(subKey));
-                        }
+                    sig.init(new BcPGPContentVerifierBuilderProvider(), masterKey);
+                    if (sig.verifyCertification(masterKey, subKey)) {
+                        hasValidSignature.set(true);
                     } else {
-                        throw new PGPException(
-                                String.format("Signature type: %d Not found key 0x%016X for subKeyId: %s",
-                                        sig.getSignatureType(), sig.getKeyID(), fingerprint(subKey)));
+                        LOGGER.debug("Invalid signature [{}] type: {} for subKey: {}",
+                                sig.getCreationTime(), sig.getSignatureType(), fingerprint(subKey));
                     }
                 }).get()
         );
